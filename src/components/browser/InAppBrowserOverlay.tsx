@@ -140,6 +140,7 @@ export const InAppBrowserOverlay: React.FC = () => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const data = event.data as {
         type?: string;
+        requestId?: string;
         url?: string;
         title?: string;
         runId?: string;
@@ -160,6 +161,8 @@ export const InAppBrowserOverlay: React.FC = () => {
           syncTabNavigatedUrl(activeTab.id, data.url, data.title);
         }
       } else if (data?.type === "NEXUS_AUTOFILL_RESULT") {
+        // Skip agent-wide broadcast fills; the Agent widget emits a single aggregated receipt.
+        if (data.requestId) return;
         notifyStatus(
           data.filledCount
             ? `Autofilled ${data.filledCount} fields on this page`

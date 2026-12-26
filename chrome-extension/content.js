@@ -941,7 +941,10 @@
         submitForm: Boolean(data.submitForm),
       });
       if (!isTopFrame) {
-        window.parent.postMessage({ type: "NEXUS_AUTOFILL_RESULT", ...result }, "*");
+        window.parent.postMessage(
+          { type: "NEXUS_AUTOFILL_RESULT", requestId: data.requestId || "", ...result },
+          "*"
+        );
       }
     } else if (data.type === "NEXUS_SCAN_SIGNUP" && !isTopFrame) {
       let email = "";

@@ -110,18 +110,106 @@ function parseInlineKeyValues(input: string): Record<string, string> {
   return out;
 }
 
-function broadcastToEmbeddedIframes(payload: Record<string, unknown>): number {
-  const frames = document.querySelectorAll("iframe");
-  let sent = 0;
-  frames.forEach((frame) => {
-    try {
-      frame.contentWindow?.postMessage(payload, "*");
-      sent += 1;
-    } catch {
-      // Cross-origin frame skipped gracefully
+interface IframeFillReceipt {
+  url?: string;
+  filledCount: number;
+  filledFields: string[];
+}
+
+function broadcastAutofillAndCollectReceipts(
+  payload: Record<string, unknown>,
+  timeoutMs = 1100
+): Promise<{
+  sentCount: number;
+  receipts: IframeFillReceipt[];
+  totalFilled: number;
+  filledPanes: IframeFillReceipt[];
+}> {
+  const frames = Array.from(document.querySelectorAll("iframe")).filter((frame) => {
+    // Skip mini preview thumbnails in the Open Browser Tabs strip
+    if (frame.tabIndex === -1) return false;
+    if (frame.className && frame.className.includes("pointer-events-none")) return false;
+    const title = (frame.getAttribute("title") || "").toLowerCase();
+    if (title.startsWith("preview ")) return false;
+    return true;
+  });
+
+  if (frames.length === 0) {
+    return Promise.resolve({
+      sentCount: 0,
+      receipts: [],
+      totalFilled: 0,
+      filledPanes: [],
+    });
+  }
+
+  const requestId = `fill_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const taggedPayload = { ...payload, requestId };
+
+  return new Promise((resolve) => {
+    const receipts: IframeFillReceipt[] = [];
+    const seenSources = new Set<MessageEventSource>();
+    let settled = false;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("message", onReply);
+      window.clearTimeout(timer);
+      const filledPanes = receipts.filter((r) => r.filledCount > 0);
+      const totalFilled = filledPanes.reduce((sum, r) => sum + r.filledCount, 0);
+      resolve({
+        sentCount: sent,
+        receipts,
+        totalFilled,
+        filledPanes,
+      });
+    };
+
+    const onReply = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        requestId?: string;
+        filledCount?: number;
+        filledFields?: unknown;
+        url?: string;
+      } | null;
+      if (!data || data.type !== "NEXUS_AUTOFILL_RESULT") return;
+      if (data.requestId && data.requestId !== requestId) return;
+      if (event.source) {
+        if (seenSources.has(event.source)) return;
+        seenSources.add(event.source);
+      }
+      receipts.push({
+        url: typeof data.url === "string" ? data.url : undefined,
+        filledCount: Number(data.filledCount || 0),
+        filledFields: Array.isArray(data.filledFields)
+          ? data.filledFields.filter((f): f is string => typeof f === "string")
+          : [],
+      });
+      if (receipts.length >= sent && sent > 0) {
+        finish();
+      }
+    };
+
+    let sent = 0;
+    window.addEventListener("message", onReply);
+    const timer = window.setTimeout(finish, timeoutMs);
+
+    frames.forEach((frame) => {
+      try {
+        if (!frame.contentWindow) return;
+        frame.contentWindow.postMessage(taggedPayload, "*");
+        sent += 1;
+      } catch {
+        // Cross-origin frame skipped gracefully
+      }
+    });
+
+    if (sent === 0) {
+      finish();
     }
   });
-  return sent;
 }
 
 function cleanHostname(raw: string): string {
@@ -132,6 +220,14 @@ function cleanHostname(raw: string): string {
   } catch {
     return "";
   }
+}
+
+function formatGithubUrl(raw?: string): string {
+  const val = (raw || "").trim();
+  if (!val) return "";
+  if (/^https?:\/\//i.test(val)) return val;
+  if (/^(www\.)?github\.com\//i.test(val)) return `https://${val.replace(/^www\./i, "")}`;
+  return `https://github.com/${val.replace(/^@/, "")}`;
 }
 
 export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
@@ -190,12 +286,8 @@ export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
   const [formLocation, setFormLocation] = useState(profile.location || "");
   const [formHeadline, setFormHeadline] = useState(profile.headline || "");
   const [formLinkedin, setFormLinkedin] = useState(profile.linkedinUrl || "");
-  const [formGithub, setFormGithub] = useState(
-    profile.githubHandle
-      ? profile.githubHandle.startsWith("http")
-        ? profile.githubHandle
-        : `https://github.com/${profile.githubHandle.replace(/^@/, "")}`
-      : ""
+  const [formGithub, setFormGithub] = useState(() =>
+    formatGithubUrl(profile.githubHandle)
   );
   const [formPortfolio, setFormPortfolio] = useState(profile.portfolioUrl || "");
   const [formSkills, setFormSkills] = useState(profile.skillsCsv || "");
@@ -249,13 +341,7 @@ export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
     setFormLocation(profile.location || "");
     setFormHeadline(profile.headline || "");
     setFormLinkedin(profile.linkedinUrl || "");
-    setFormGithub(
-      profile.githubHandle
-        ? profile.githubHandle.startsWith("http")
-          ? profile.githubHandle
-          : `https://github.com/${profile.githubHandle.replace(/^@/, "")}`
-        : ""
-    );
+    setFormGithub(formatGithubUrl(profile.githubHandle));
     setFormPortfolio(profile.portfolioUrl || "");
     setFormSkills(profile.skillsCsv || "");
     setFormEducation(profile.educationSummary || "");
@@ -350,13 +436,9 @@ export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
         location: overrideFields.location || profile.location || "",
         headline: overrideFields.headline || profile.headline || "",
         linkedinUrl: overrideFields.linkedin || profile.linkedinUrl || "",
-        githubUrl:
-          overrideFields.github ||
-          (profile.githubHandle
-            ? profile.githubHandle.startsWith("http")
-              ? profile.githubHandle
-              : `https://github.com/${profile.githubHandle.replace(/^@/, "")}`
-            : ""),
+        githubUrl: overrideFields.github
+          ? formatGithubUrl(overrideFields.github)
+          : formatGithubUrl(profile.githubHandle),
         portfolioUrl: overrideFields.portfolio || profile.portfolioUrl || "",
         skillsCsv: overrideFields.skills || profile.skillsCsv || "",
         educationSummary: overrideFields.education || profile.educationSummary || "",
@@ -369,7 +451,7 @@ export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
         ...overrideFields,
       };
 
-      const iframeCount = broadcastToEmbeddedIframes({
+      const iframeResult = await broadcastAutofillAndCollectReceipts({
         type: "MECOTAB_AGENT_AUTOFILL",
         fields: fullFields,
         columns: cols,
@@ -440,12 +522,42 @@ export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
         return msg;
       }
 
-      if (iframeCount > 0) {
-        const msg = `Dispatched fill signal to ${iframeCount} embedded website pane${
-          iframeCount === 1 ? "" : "s"
-        }.${chromeRes?.error ? ` (Chrome tab note: ${chromeRes.error})` : ""}`;
+      if (iframeResult.totalFilled > 0) {
+        const hostDetails = iframeResult.filledPanes
+          .slice(0, 3)
+          .map((p) => {
+            const h = cleanHostname(p.url || "") || "pane";
+            const f = p.filledFields.slice(0, 4).join(", ");
+            return f ? `${h} (${f})` : `${h} (${p.filledCount})`;
+          })
+          .join(" • ");
+        const msg = `Filled ${iframeResult.totalFilled} field${
+          iframeResult.totalFilled === 1 ? "" : "s"
+        } across ${iframeResult.filledPanes.length} embedded website pane${
+          iframeResult.filledPanes.length === 1 ? "" : "s"
+        }${hostDetails ? `: ${hostDetails}` : "."}`;
         setLastReceipt(msg);
-        notifyStatus("Autofill sent to active embedded pane.");
+        notifyStatus(msg);
+        return msg;
+      }
+
+      if (iframeResult.receipts.length > 0) {
+        const msg = `Checked ${iframeResult.receipts.length} embedded website pane${
+          iframeResult.receipts.length === 1 ? "" : "s"
+        } — no matching editable form inputs found on the open pages.${
+          chromeRes?.error ? ` (Chrome tab note: ${chromeRes.error})` : ""
+        }`;
+        setLastReceipt(msg);
+        notifyStatus("No matching form inputs found on open panes.");
+        return msg;
+      }
+
+      if (iframeResult.sentCount > 0) {
+        const msg = `No embedded panes responded (${iframeResult.sentCount} checked). External sites may still be loading or block autofill inside frames — use the Chrome extension or open a form page directly.${
+          chromeRes?.error ? ` (${chromeRes.error})` : ""
+        }`;
+        setLastReceipt(msg);
+        notifyStatus("No matching embedded panes responded.");
         return msg;
       }
 
@@ -902,6 +1014,14 @@ export const ArizVedAgentWidget: React.FC<ArizVedAgentWidgetProps> = ({
             <div className="px-3 py-1.5 bg-[#C6F432]/15 border-b border-[#C6F432]/30 text-[10.5px] font-medium text-[#111315] dark:text-[#E7FBB0] flex items-start gap-1.5 shrink-0">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#5A7500] dark:text-[#C6F432] shrink-0 mt-0.5" />
               <span className="leading-snug flex-1">{lastReceipt}</span>
+              <button
+                type="button"
+                aria-label="Dismiss autofill status"
+                onClick={() => setLastReceipt("")}
+                className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
             </div>
           )}
 

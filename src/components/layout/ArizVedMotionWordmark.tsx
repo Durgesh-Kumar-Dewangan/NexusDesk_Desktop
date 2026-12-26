@@ -40,21 +40,36 @@ export const ArizVedMotionWordmark: React.FC = () => {
     let dpr = 1;
     let dots: DotParticle[] = [];
     let rafId = 0;
+    let resizeRafId = 0;
     let isVisible = true;
     let startTime = performance.now();
 
     const pointer = { x: -9999, y: -9999, active: false };
     const pulses: PulseRing[] = [];
 
-    const buildParticles = () => {
+    const buildParticles = (force = false) => {
       const rect = container.getBoundingClientRect();
-      width = Math.max(300, Math.round(rect.width));
-      height = Math.max(88, Math.round(width * 0.195));
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nextWidth = Math.max(300, Math.round(rect.width));
+      const nextHeight = Math.max(88, Math.round(nextWidth * 0.195));
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      if (
+        !force &&
+        nextWidth === width &&
+        nextHeight === height &&
+        nextDpr === dpr &&
+        dots.length > 0
+      ) {
+        return false;
+      }
+
+      width = nextWidth;
+      height = nextHeight;
+      dpr = nextDpr;
 
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
-      canvas.style.width = `${width}px`;
+      canvas.style.width = "100%";
       canvas.style.height = `${height}px`;
 
       // Offscreen mask canvas to sample exact "MecoTab" letterforms into halftone dots
@@ -118,6 +133,7 @@ export const ArizVedMotionWordmark: React.FC = () => {
       }
 
       dots = nextDots;
+      return true;
     };
 
     const renderFrame = (now: number) => {
@@ -248,12 +264,16 @@ export const ArizVedMotionWordmark: React.FC = () => {
       }
     };
 
-    buildParticles();
+    buildParticles(true);
     startLoop();
 
     const onResize = () => {
-      buildParticles();
-      if (prefersReduced) renderFrame(performance.now());
+      cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        if (buildParticles() && prefersReduced) {
+          renderFrame(performance.now());
+        }
+      });
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(container);
@@ -297,6 +317,7 @@ export const ArizVedMotionWordmark: React.FC = () => {
 
     return () => {
       cancelAnimationFrame(rafId);
+      cancelAnimationFrame(resizeRafId);
       ro.disconnect();
       io.disconnect();
       canvas.removeEventListener("pointermove", onPointerMove);

@@ -1402,12 +1402,15 @@ const PlatformPaneCard: React.FC<{
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const data = event.data as {
         type?: string;
+        requestId?: string;
         filledCount?: number;
         email?: string;
         handle?: string;
         url?: string;
       };
       if (data?.type === "NEXUS_AUTOFILL_RESULT") {
+        // Skip agent-wide broadcast fills; the Agent widget emits a single aggregated receipt.
+        if (data.requestId) return;
         onNotify(
           data.filledCount
             ? `Autofilled ${data.filledCount} fields in ${platform.name}`

@@ -178,34 +178,147 @@ function buildAutofillBridgeScript(targetOriginUrl: string, ctxId: string): stri
     const data = event.data;
     if (!data || !data.type) return;
 
-    if (data.type === "NEXUS_AUTOFILL") {
-      const fields = data.fields || {};
-      const columns = Array.isArray(data.columns) ? data.columns : [];
-      const inputs = document.querySelectorAll("input:not([type=hidden]):not([type=submit]):not([type=button]), textarea");
+    if (data.type === "NEXUS_AUTOFILL" || data.type === "MECOTAB_AGENT_AUTOFILL") {
+      const rawFields = data.fields || {};
+      const overrides = data.overrideFields && typeof data.overrideFields === "object" ? data.overrideFields : {};
+      const columns = Array.isArray(data.columns)
+        ? data.columns
+        : Array.isArray(data.customColumns)
+        ? data.customColumns
+        : [];
+      const answerVault = Array.isArray(data.answerVault) ? data.answerVault : [];
+      const savedSignups = Array.isArray(data.savedSignups) ? data.savedSignups : [];
+      const loginCreds = data.loginCredentials && typeof data.loginCredentials === "object" ? data.loginCredentials : null;
+
+      let siteHost = "";
+      try {
+        siteHost = new URL(ORIGIN_URL).hostname.replace(/^www\\./, "").toLowerCase();
+      } catch (e) {}
+
+      let matchedSignup = null;
+      for (let s = 0; s < savedSignups.length; s++) {
+        const entry = savedSignups[s];
+        if (!entry) continue;
+        try {
+          const entryHost = entry.url ? new URL(entry.url).hostname.replace(/^www\\./, "").toLowerCase() : "";
+          const platName = (entry.platformName || "").toLowerCase();
+          if ((entryHost && siteHost && (siteHost.includes(entryHost) || entryHost.includes(siteHost))) ||
+              (platName && siteHost && siteHost.includes(platName))) {
+            matchedSignup = entry;
+            break;
+          }
+        } catch (e) {}
+      }
+
+      const fullNameVal = (overrides["full name"] || overrides["name"] || rawFields.fullName || "").trim();
+      const nameParts = fullNameVal ? fullNameVal.split(/\\s+/) : [];
+      const firstNameVal = (overrides["first name"] || rawFields.firstName || nameParts[0] || "").trim();
+      const lastNameVal = (overrides["last name"] || rawFields.lastName || (nameParts.length > 1 ? nameParts.slice(1).join(" ") : "") || "").trim();
+      const emailVal = (
+        (loginCreds && loginCreds.usernameOrEmail && loginCreds.usernameOrEmail.includes("@") ? loginCreds.usernameOrEmail : "") ||
+        overrides["email"] ||
+        (matchedSignup && matchedSignup.emailOrGmail) ||
+        rawFields.email ||
+        ""
+      ).trim();
+      const handleVal = (
+        (loginCreds && loginCreds.usernameOrEmail) ||
+        overrides["username"] ||
+        overrides["handle"] ||
+        (matchedSignup && matchedSignup.usernameOrHandle) ||
+        rawFields.handle ||
+        emailVal
+      ).trim();
+
+      const fields = {
+        fullName: fullNameVal,
+        firstName: firstNameVal,
+        lastName: lastNameVal,
+        email: emailVal,
+        phone: overrides["phone"] || rawFields.phone || "",
+        location: overrides["location"] || rawFields.location || "",
+        headline: overrides["headline"] || rawFields.headline || "",
+        handle: handleVal,
+        github: overrides["github"] || rawFields.github || rawFields.githubUrl || "",
+        linkedin: overrides["linkedin"] || rawFields.linkedin || rawFields.linkedinUrl || "",
+        portfolio: overrides["portfolio"] || rawFields.portfolio || rawFields.portfolioUrl || "",
+        skills: overrides["skills"] || rawFields.skillsCsv || rawFields.skills || "",
+        education: overrides["education"] || rawFields.educationSummary || rawFields.education || "",
+        experience: overrides["experience"] || rawFields.experienceSummary || rawFields.experience || "",
+        summary: overrides["summary"] || rawFields.summary || ""
+      };
+
+      const inputs = document.querySelectorAll(
+        "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, select"
+      );
       let filledCount = 0;
+      const filledFields = [];
 
       inputs.forEach(function(el) {
+        if (el.disabled || el.readOnly) return;
         if (el.type === "password" && !data.includePassword) return;
+        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
+        if (rect.width === 0 && rect.height === 0) return;
+
         const meta = findLabelText(el);
         let matchedVal = "";
 
-        // 1. Custom selected column titles first
-        for (let i = 0; i < columns.length; i++) {
-          const col = columns[i];
-          const titleLower = (col.title || "").toLowerCase();
-          if (!titleLower || !col.value) continue;
-          const tokens = titleLower.split(/\\s+/).filter(function(t){ return t.length > 2; });
-          if (meta.includes(titleLower) || tokens.some(function(t){ return meta.includes(t); })) {
-            matchedVal = col.value;
-            break;
+        // 0. Password handling only when explicitly allowed
+        if (el.type === "password") {
+          if (loginCreds && loginCreds.password) {
+            matchedVal = String(loginCreds.password);
+          } else if (overrides["password"]) {
+            matchedVal = String(overrides["password"]);
           }
         }
 
-        // 2. Standard profile fields
+        // 1. Explicit overrideFields first
+        if (!matchedVal) {
+          const ovKeys = Object.keys(overrides);
+          for (let k = 0; k < ovKeys.length; k++) {
+            const ok = ovKeys[k].toLowerCase().trim();
+            const ov = overrides[ovKeys[k]];
+            if (!ok || !ov) continue;
+            if (meta.includes(ok)) {
+              matchedVal = String(ov);
+              break;
+            }
+          }
+        }
+
+        // 2. Custom selected column titles
+        if (!matchedVal) {
+          for (let i = 0; i < columns.length; i++) {
+            const col = columns[i];
+            const titleLower = (col.title || "").toLowerCase().trim();
+            if (!titleLower || !col.value) continue;
+            const tokens = titleLower.split(/\\s+/).filter(function(t){ return t.length > 2; });
+            if (meta.includes(titleLower) || (tokens.length > 0 && tokens.every(function(t){ return meta.includes(t); }))) {
+              matchedVal = String(col.value);
+              break;
+            }
+          }
+        }
+
+        // 3. Approved Answer Vault patterns
+        if (!matchedVal && answerVault.length > 0) {
+          for (let a = 0; a < answerVault.length; a++) {
+            const av = answerVault[a];
+            const pat = (av.questionPattern || "").toLowerCase().trim();
+            if (!pat || !av.approvedAnswer) continue;
+            const patTokens = pat.split(/\\s+/).filter(function(t){ return t.length > 3; });
+            if (meta.includes(pat) || (patTokens.length > 0 && patTokens.filter(function(t){ return meta.includes(t); }).length >= Math.min(2, patTokens.length))) {
+              matchedVal = String(av.approvedAnswer);
+              break;
+            }
+          }
+        }
+
+        // 4. Standard profile fields
         if (!matchedVal) {
           if (el.type === "email" || meta.includes("email") || meta.includes("gmail") || meta.includes("e-mail")) {
             matchedVal = fields.email || "";
-          } else if (meta.includes("phone") || meta.includes("mobile") || el.type === "tel") {
+          } else if (meta.includes("phone") || meta.includes("mobile") || meta.includes("contact") || el.type === "tel") {
             matchedVal = fields.phone || "";
           } else if (meta.includes("github")) {
             matchedVal = fields.github || "";
@@ -213,24 +326,69 @@ function buildAutofillBridgeScript(targetOriginUrl: string, ctxId: string): stri
             matchedVal = fields.linkedin || "";
           } else if (meta.includes("portfolio") || meta.includes("website")) {
             matchedVal = fields.portfolio || "";
-          } else if (meta.includes("user") || meta.includes("handle")) {
+          } else if (meta.includes("first name") || meta.includes("firstname") || meta.includes("given name")) {
+            matchedVal = fields.firstName || "";
+          } else if (meta.includes("last name") || meta.includes("lastname") || meta.includes("surname") || meta.includes("family name")) {
+            matchedVal = fields.lastName || "";
+          } else if (meta.includes("user") || meta.includes("handle") || meta.includes("login")) {
             matchedVal = fields.handle || fields.email || "";
-          } else if (meta.includes("full") && meta.includes("name") || meta === "name" || meta.includes("your name")) {
+          } else if ((meta.includes("full") && meta.includes("name")) || meta.trim() === "name" || meta.includes("your name") || meta.includes("candidate name")) {
             matchedVal = fields.fullName || "";
-          } else if (meta.includes("location") || meta.includes("city")) {
+          } else if (meta.includes("headline") || meta.includes("job title") || meta.includes("current role")) {
+            matchedVal = fields.headline || "";
+          } else if (meta.includes("skill")) {
+            matchedVal = fields.skills || "";
+          } else if (meta.includes("education") || meta.includes("degree") || meta.includes("college") || meta.includes("university")) {
+            matchedVal = fields.education || "";
+          } else if (meta.includes("experience")) {
+            matchedVal = fields.experience || "";
+          } else if (meta.includes("location") || meta.includes("city") || meta.includes("address")) {
             matchedVal = fields.location || "";
-          } else if (el.tagName === "TEXTAREA" || meta.includes("cover") || meta.includes("about") || meta.includes("summary")) {
+          } else if (el.tagName === "TEXTAREA" && (meta.includes("cover") || meta.includes("about") || meta.includes("summary") || meta.includes("bio") || meta.includes("message"))) {
             matchedVal = fields.summary || "";
           }
         }
 
         if (matchedVal) {
-          setNativeValue(el, matchedVal);
+          if (el.tagName === "SELECT") {
+            const targetLower = matchedVal.toLowerCase();
+            let chosen = "";
+            for (let oi = 0; oi < el.options.length; oi++) {
+              const opt = el.options[oi];
+              if (!opt.value) continue;
+              const ot = (opt.textContent || "").toLowerCase();
+              const ov = opt.value.toLowerCase();
+              if (ov === targetLower || ot === targetLower || ot.includes(targetLower)) {
+                chosen = opt.value;
+                break;
+              }
+            }
+            if (!chosen) return;
+            el.value = chosen;
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+          } else {
+            setNativeValue(el, matchedVal);
+          }
           filledCount++;
+          const labelName = (el.getAttribute("aria-label") || el.placeholder || el.name || el.id || el.type || "field").slice(0, 28);
+          if (filledFields.length < 10) filledFields.push(labelName);
         }
       });
 
-      window.parent.postMessage({ type: "NEXUS_AUTOFILL_RESULT", filledCount: filledCount, url: ORIGIN_URL }, "*");
+      if (data.submitForm && filledCount > 0) {
+        const submitBtn = document.querySelector('button[type="submit"], input[type="submit"]');
+        if (submitBtn && submitBtn.click) {
+          setTimeout(function() { submitBtn.click(); }, 180);
+        }
+      }
+
+      window.parent.postMessage({
+        type: "NEXUS_AUTOFILL_RESULT",
+        requestId: data.requestId || "",
+        filledCount: filledCount,
+        filledFields: filledFields,
+        url: ORIGIN_URL
+      }, "*");
     }
 
     if (data.type === "NEXUS_SCAN_SIGNUP") {
