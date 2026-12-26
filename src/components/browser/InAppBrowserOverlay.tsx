@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  SlidersHorizontal,
   Smartphone,
   Star,
   X,
@@ -32,6 +33,10 @@ import {
 import { BrowserActionsModal, BrowserLibraryModal } from "./BrowserLibraryModals";
 import { RecentTabsSwitcher } from "./RecentTabsSwitcher";
 import { FullAutofillModal } from "../workspace/FullAutofillModal";
+import {
+  PaneViewScaleOverlay,
+  usePaneViewPrefs,
+} from "../workspace/PaneViewScaleControl";
 
 function displayHostOrUrl(raw: string, focused: boolean): string {
   if (focused) return raw;
@@ -89,6 +94,24 @@ export const InAppBrowserOverlay: React.FC = () => {
   const [libraryTab, setLibraryTab] = useState<
     "bookmarks" | "history" | "downloads" | "cookies" | null
   >(null);
+
+  const {
+    showViewControls,
+    setShowViewControls,
+    toggleViewControls,
+    viewZoom,
+    viewWidthMode,
+    viewHeight,
+    cardWidthPref,
+    persistPaneView,
+    applyViewToAllTabs,
+    resetPaneView,
+    iframeStyle,
+    hasCustomView,
+  } = usePaneViewPrefs(activeTab ? `inapp_${activeTab.id}` : "inapp_default", {
+    defaultHeight: 420,
+    onNotify: notifyStatus,
+  });
 
   useEffect(() => {
     if (activeTab) {
@@ -243,12 +266,33 @@ Highlights captured for MecoTab Reader Mode:
 
         <button
           type="button"
-          onClick={() => cycleTabZoom(activeTab.id)}
+          onClick={() => {
+            const stops = [0.75, 0.9, 1, 1.15, 1.25];
+            const idx = stops.findIndex((s) => Math.abs(s - viewZoom) < 0.04);
+            const next = stops[(idx + 1) % stops.length];
+            persistPaneView(next, viewWidthMode, viewHeight);
+            cycleTabZoom(activeTab.id);
+          }}
           title="Cycle Page Zoom"
           className="w-9 h-9 rounded-full bg-[#16191D] border border-[#2B313A] text-[10px] font-semibold tabular-nums shrink-0 cursor-pointer text-[#98A0AA] flex items-center justify-center"
         >
-          {activeTab.textZoom}%
+          {Math.round(viewZoom * 100)}%
         </button>
+
+        {!readerOpen && (
+          <button
+            type="button"
+            onClick={toggleViewControls}
+            title={`Website View & Scale Settings (${Math.round(viewZoom * 100)}%)`}
+            className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 cursor-pointer ${
+              hasCustomView
+                ? "bg-white text-[#111315] border-transparent"
+                : "bg-[#16191D] border-[#2B313A] text-[#F3F5F7]"
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"
@@ -384,29 +428,46 @@ Highlights captured for MecoTab Reader Mode:
               </pre>
             </div>
           ) : (
-            <div className="w-full h-full overflow-hidden">
-              <iframe
-                key={`${activeTab.id}-${activeTab.isDesktopMode ? "d" : "m"}-${reloadNonce}`}
-                ref={iframeRef}
-                src={proxyUrl}
-                title={activeTab.title}
-                style={
-                  activeTab.textZoom !== 100
-                    ? {
-                        width: `${Math.round(10000 / activeTab.textZoom)}%`,
-                        height: `${Math.round(10000 / activeTab.textZoom)}%`,
-                        transform: `scale(${activeTab.textZoom / 100})`,
-                        transformOrigin: "top left",
-                      }
-                    : undefined
-                }
-                className="w-full h-full border-0 bg-white"
-                sandbox={
-                  isSandboxRunnerUrl(activeTab.url)
-                    ? "allow-scripts allow-forms allow-modals allow-popups"
-                    : "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
-                }
-              />
+            <div className="relative w-full h-full overflow-hidden">
+              {showViewControls && (
+                <PaneViewScaleOverlay
+                  viewZoom={viewZoom}
+                  viewWidthMode={viewWidthMode}
+                  viewHeight={viewHeight}
+                  cardWidthPref={cardWidthPref}
+                  onChange={persistPaneView}
+                  onApplyAll={applyViewToAllTabs}
+                  onReset={resetPaneView}
+                  onClose={() => setShowViewControls(false)}
+                  hideHeightAndCardWidth
+                />
+              )}
+              <div className="w-full h-full overflow-auto">
+                <iframe
+                  key={`${activeTab.id}-${activeTab.isDesktopMode ? "d" : "m"}-${reloadNonce}`}
+                  ref={iframeRef}
+                  src={proxyUrl}
+                  title={activeTab.title}
+                  style={
+                    viewZoom !== 1 || viewWidthMode !== "auto"
+                      ? iframeStyle
+                      : activeTab.textZoom !== 100
+                      ? {
+                          width: `${Math.round(10000 / activeTab.textZoom)}%`,
+                          height: `${Math.round(10000 / activeTab.textZoom)}%`,
+                          transform: `scale(${activeTab.textZoom / 100})`,
+                          transformOrigin: "top left",
+                        }
+                      : undefined
+                  }
+                  className="w-full h-full border-0 bg-white block"
+                  sandbox={
+                    isSandboxRunnerUrl(activeTab.url)
+                      ? "allow-scripts allow-forms allow-modals allow-popups"
+                      : "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
+                  }
+                />
+              </div>
             </div>
           )}
         </div>

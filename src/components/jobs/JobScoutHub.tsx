@@ -26,6 +26,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   TrendingUp,
@@ -56,12 +57,17 @@ import { SmartPasteParserPanel } from "../workspace/SmartPasteParserPanel";
 import { getEmbedUrl } from "../../utils/chromeExtSync";
 import { EmbeddedReaderModal } from "../browser/EmbeddedReaderModal";
 import {
+  PaneViewScaleOverlay,
+  usePaneViewPrefs,
+} from "../workspace/PaneViewScaleControl";
+import {
   GeminiCard,
   GeminiEmptyState,
   GeminiFilterPill,
   GeminiMonogramBadge,
   GeminiPill,
   GeminiSectionHeader,
+  MiniIconButton,
   OrvionCapsuleButton,
 } from "../BrandAndPrimitives";
 
@@ -199,6 +205,15 @@ export const JobScoutHub: React.FC = () => {
     discoveredJobs.length > 0
       ? discoveredJobs[Math.min(activeIndex, discoveredJobs.length - 1)]
       : null;
+
+  const [miniRefreshNonce, setMiniRefreshNonce] = useState(0);
+  const jobMiniView = usePaneViewPrefs(
+    activeJob ? `jobscout_${activeJob.companyDomain}` : "jobscout_default",
+    {
+      defaultHeight: 420,
+      onNotify: notifyStatus,
+    }
+  );
 
   const activeCompany = useMemo(() => {
     if (companyIntels.length === 0) return null;
@@ -716,37 +731,84 @@ export const JobScoutHub: React.FC = () => {
 
                   {/* Embedded Mini-Browser Viewport */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#757B82] dark:text-[#98A0AA]">
-                      <span className="truncate font-mono">Mini-Browser: {activeJob.applyUrl}</span>
-                      <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#757B82] dark:text-[#98A0AA]">
+                      <span className="truncate font-mono min-w-0 flex-1">
+                        Mini-Browser: {activeJob.applyUrl}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {showMiniBrowser && (
-                          <button
-                            type="button"
-                            onClick={() => setShowMiniReader(true)}
-                            className="inline-flex items-center gap-1 underline cursor-pointer text-[#111315] dark:text-[#C6F432]"
-                          >
-                            <BookOpen className="w-3 h-3" />
-                            Reader
-                          </button>
+                          <>
+                            <MiniIconButton
+                              icon={<BookOpen className="w-3.5 h-3.5" />}
+                              title="Reader Mode (Live Page Text)"
+                              onClick={() => setShowMiniReader(true)}
+                            />
+                            <MiniIconButton
+                              icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+                              title={`Website View & Static Size (${Math.round(jobMiniView.viewZoom * 100)}%)`}
+                              selected={jobMiniView.hasCustomView}
+                              onClick={jobMiniView.toggleViewControls}
+                            />
+                            <MiniIconButton
+                              icon={<RefreshCw className="w-3.5 h-3.5" />}
+                              title="Reload Mini-Browser"
+                              onClick={() => setMiniRefreshNonce((n) => n + 1)}
+                            />
+                            <MiniIconButton
+                              icon={<Maximize2 className="w-3.5 h-3.5" />}
+                              title="Open Full In-App Browser Tab"
+                              onClick={() =>
+                                openInAppTab(
+                                  activeJob.applyUrl,
+                                  `${activeJob.company} — ${activeJob.title}`,
+                                  activeJob.company,
+                                  `jobscout_${activeJob.companyDomain}`
+                                )
+                              }
+                            />
+                          </>
                         )}
-                        <button
-                          type="button"
+                        <MiniIconButton
+                          icon={<Globe className="w-3.5 h-3.5" />}
+                          title={showMiniBrowser ? "Hide Mini-Browser" : "Show Mini-Browser"}
+                          selected={showMiniBrowser}
                           onClick={() => setShowMiniBrowser((v) => !v)}
-                          className="underline cursor-pointer shrink-0"
-                        >
-                          {showMiniBrowser ? "Hide Mini-Browser" : "Show Mini-Browser"}
-                        </button>
+                        />
                       </div>
                     </div>
                     {showMiniBrowser && (
-                      <div className="rounded-2xl overflow-hidden border border-[#E0E3E6] dark:border-[#2B313A] bg-[#0E1012] h-[300px] sm:h-[420px]">
-                        <iframe
-                          ref={miniIframeRef}
-                          key={activeJob.id}
-                          title={`Apply - ${activeJob.title}`}
-                          src={getEmbedUrl(activeJob.applyUrl, `jobscout_${activeJob.companyDomain}`)}
-                          className="w-full h-full border-0 bg-white"
-                        />
+                      <div
+                        style={{ height: `${jobMiniView.viewHeight}px` }}
+                        className="relative rounded-[18px] overflow-hidden border border-[#E0E3E6] dark:border-[#2B313A] bg-white"
+                      >
+                        {jobMiniView.showViewControls && (
+                          <PaneViewScaleOverlay
+                            viewZoom={jobMiniView.viewZoom}
+                            viewWidthMode={jobMiniView.viewWidthMode}
+                            viewHeight={jobMiniView.viewHeight}
+                            cardWidthPref={jobMiniView.cardWidthPref}
+                            onChange={jobMiniView.persistPaneView}
+                            onApplyAll={jobMiniView.applyViewToAllTabs}
+                            onReset={jobMiniView.resetPaneView}
+                            onClose={() => jobMiniView.setShowViewControls(false)}
+                            hideCardWidth
+                          />
+                        )}
+                        <div className="w-full h-full overflow-auto">
+                          <iframe
+                            ref={miniIframeRef}
+                            key={`${activeJob.id}-${miniRefreshNonce}`}
+                            title={`Apply - ${activeJob.title}`}
+                            src={getEmbedUrl(
+                              activeJob.applyUrl,
+                              `jobscout_${activeJob.companyDomain}`,
+                              { nonce: miniRefreshNonce }
+                            )}
+                            style={jobMiniView.iframeStyle}
+                            className="border-0 bg-white block"
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
